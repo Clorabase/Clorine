@@ -1,0 +1,149 @@
+# Getting started
+
+Clorine is a Java caching library with a bounded in-memory LRU tier and optional disk persistence. It exposes a small key-based API for storing and retrieving Java objects (POJOs).
+
+This page walks through the current Java library API in the repository's `Clorine` module.
+
+## Requirements
+
+- Java 21 or newer.
+- Gradle or Maven in the consuming project.
+- A directory that the application can read and write when using a disk-backed cache.
+
+The library module targets Java 21.
+
+## Add Clorine to your project
+
+### Option A: use the source repository
+
+The repository includes Clorine as the `:Clorine` Gradle module. In a Gradle multi-project build, include that module and add it as a project dependency:
+
+```kotlin
+dependencies {
+    implementation(project(":Clorine"))
+}
+```
+
+Use the repository's own Gradle build as the reference for configuring the module and its Java toolchain.
+
+### Option B: publish/dependency coordinates
+
+The current repository README contains older JitPack coordinates and an older API example. Do not assume those coordinates match the current Java 21 module. Use a published release/tag and its documented coordinates only after confirming that the release contains the current `com.clorabase.clorine` API.
+
+## Create a cache
+
+For a disk-backed cache, provide a directory and (optionally) a `CacheConfig`:
+
+```java
+import com.clorabase.clorine.Cache;
+import com.clorabase.clorine.CacheConfig;
+import com.clorabase.clorine.Clorine;
+
+import java.io.File;
+
+Cache cache = Clorine.create(new File("cache-data"));
+```
+
+The default configuration provides 10 MiB of in-memory capacity and 100 MiB of disk capacity.
+
+To choose capacities explicitly, use kilobytes:
+
+```java
+CacheConfig config = new CacheConfig(
+    20 * 1024L,  // memory capacity: 20 MiB
+    200 * 1024L  // disk capacity: 200 MiB
+);
+
+Cache cache = Clorine.create(new File("cache-data"), config);
+```
+
+Clorine also supports a memory-only cache. No directory or disk worker is created, and values are retained only while they fit in the bounded in-memory LRU tier:
+
+```java
+Cache memoryCache = Clorine.createMemoryOnly();
+```
+
+## Store and retrieve a POJO
+
+POJOs must have a public no-argument constructor. Clorine serializes supported non-static, non-transient, non-final fields.
+
+```java
+public class User {
+    public String name;
+    public int age;
+    public boolean active;
+
+    public User() {
+    }
+
+    public User(String name, int age, boolean active) {
+        this.name = name;
+        this.age = age;
+        this.active = active;
+    }
+}
+```
+
+Store and retrieve it using a key:
+
+```java
+cache.put("user:42", new User("Rahil", 22, true));
+
+User user = cache.get("user:42", User.class);
+if (user != null) {
+    System.out.println(user.name);
+}
+```
+
+The requested class passed to `get` must match the model class associated with that key.
+
+## Asynchronous reads and flushing
+
+Use `getAsync` when a disk read may be required:
+
+```java
+User user = cache.getAsync("user:42", User.class).get();
+```
+
+Wait for queued persistence work with `flushAsync`:
+
+```java
+cache.flushAsync().get();
+```
+
+Both calls return Java `Future` instances. Handle their checked exceptions as you would with other Future-based APIs.
+
+## Remove, clear, and close
+
+```java
+cache.remove("user:42"); // remove one key
+cache.clear();           // remove all entries
+cache.close();           // stop the cache and its disk worker
+```
+
+Use try/finally or your application's lifecycle management to ensure a disk-backed cache is closed when it is no longer needed. Do not use a cache instance after closing it.
+
+## Capacity and eviction
+
+- The in-memory tier is bounded by `maxMemoryKb` and uses LRU eviction.
+- The disk tier is bounded by `maxDiskKb`.
+- Disk writes are coordinated asynchronously; call `flushAsync().get()` when the application needs to wait for queued writes.
+- A memory-only cache has no persistent fallback. An entry that cannot fit in its configured memory capacity is rejected.
+
+## Current API reference
+
+| API | Purpose |
+| --- | --- |
+| `Clorine.create(File)` | Create a disk-backed cache with defaults. |
+| `Clorine.create(File, CacheConfig)` | Create a disk-backed cache with explicit capacities. |
+| `Clorine.createMemoryOnly()` | Create an in-memory-only cache with defaults. |
+| `Clorine.createMemoryOnly(CacheConfig)` | Create an in-memory-only cache with explicit capacities. |
+| `put(String, Object)` | Store a supported POJO under a key. |
+| `get(String, Class<T>)` | Retrieve a value synchronously. |
+| `getAsync(String, Class<T>)` | Retrieve a value asynchronously. |
+| `remove(String)` | Remove one key. |
+| `clear()` | Remove all entries. |
+| `flushAsync()` | Wait for pending disk operations. |
+| `close()` | Close the cache. |
+
+For implementation details and changes, see the [Clorine repository](https://github.com/Clorabase/Clorine).
