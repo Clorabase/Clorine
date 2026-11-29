@@ -7,7 +7,7 @@
   <br>
 </h1>
 
-<h4 align="center">A child's play LRU In-memory & disk caching library for java apps.</h4>
+<h4 align="center"> Fastest LRU In-memory & on-disk caching library for java apps.</h4>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Version-1.0-green?style=for-the-badge">
@@ -30,7 +30,7 @@
   <a href="#building-from-source">Build from Source</a>
 </p>
 
-<img src="https://i.pinimg.com/originals/65/47/b7/6547b7cebfd77d52070ec6a0319bac84.png" alt="Markdownify" width="1000">
+<img src="/banner.png" alt="Markdownify" width="1000">
 
 Clorine is a simple and easy to use caching library for java. It uses LRU (Least recently used) algorithim for saving and deleting cache. This library facilates In-memory cache along with disk cache. Means that your cache is actually sotred on the disk but a another in-memory cache is also created when you use that cache frequently to save time.
 
@@ -42,6 +42,49 @@ Clorine is a simple and easy to use caching library for java. It uses LRU (Least
 - **LRU eviction:** Bound memory and disk usage with approximate least-recently-used eviction.
 - **Memory-only mode:** Create a cache without disk files or a background disk worker.
 - **Thread-safe API:** Coordinate concurrent cache operations and ordered disk mutations.
+
+## 💉Implimentation 
+[![](https://jitpack.io/v/ErrorxCode/Clorine.svg)](https://jitpack.io/#Clorabase/Clorine)
+### Gradle :-
+Add it in your root build.gradle at the end of repositories:
+
+```groovy
+	allprojects {
+		repositories {
+			...
+			maven { url 'https://jitpack.io' }
+		}
+	}
+```
+
+**Step 2.**  Add the dependency
+
+```groovy
+	dependencies {
+	        implementation 'com.github.ErrorxCode:Clorine:Tag'
+	}
+```
+
+### Maven :-
+**Step 1**. Add to project level file
+```xml
+	<repositories>
+		<repository>
+		    <id>jitpack.io</id>
+		    <url>https://jitpack.io</url>
+		</repository>
+	</repositories>
+```
+
+**Step 2.**  Add the dependency
+
+```xml
+	<dependency>
+	    <groupId>com.github.Clorabase</groupId>
+	    <artifactId>Clorine</artifactId>
+	    <version>Tag</version>
+	</dependency>
+```
 
 ## ⚡ Quick Start
 
@@ -126,25 +169,6 @@ The [Clorine Wiki](https://github.com/Clorabase/Clorine/wiki) contains the full 
 | [Supported Datatypes](https://github.com/Clorabase/Clorine/wiki/Supported-Datatypes) | Supported POJO fields, standalone values, arrays, and maps |
 | [FAQs](https://github.com/Clorabase/Clorine/wiki/FAQs) | Common questions and troubleshooting |
 
-## 🛠️ Building from Source
-
-The library is maintained in the <code>:Clorine</code> Gradle module and targets Java 21.
-
-To build it from a checkout of this repository:
-
-~~~bash
-./gradlew :Clorine:build
-~~~
-
-To use the source module in another Gradle build, add the module to that build's project settings and depend on it:
-
-~~~kotlin
-dependencies {
-    implementation(project(":Clorine"))
-}
-~~~
-
-The current module build does not declare Maven-publishing coordinates. The JitPack coordinates shown in older versions of this README refer to the previous project layout/API and should not be assumed to work with the current module.
 
 ## 🆘 Support
 
@@ -154,11 +178,5 @@ The current module build does not declare Maven-publishing coordinates. The JitP
 
 ## You may also like...
 
-- [CloremDB](https://github.com/Clorabase/CloremDB) — A Realm-like embedded database.
-- [ClorographDB](https://github.com/ErrorxCode/ClorographDB) — Clorabase offline graph database.
-
-## Powered by 💓
-
-#### [Clorabase](https://github.com/clorabase)
-
-> An account-less backend for Android.
+- [CloremDB](https://github.com/Clorabase/CloremDB) — Fastest Write-Heavy Local NoSQL database
+- [ClorographDB](https://github.com/ErrorxCode/ClorographDB) — Fastest Read-Heavy Local NoSQL Document database
