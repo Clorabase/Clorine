@@ -43,7 +43,7 @@ public final class MemoryTier {
     private static final AtomicLongFieldUpdater<Entry> LAST_ACCESS_UPDATER = AtomicLongFieldUpdater.newUpdater(Entry.class, "lastAccess");
 
     private final ConcurrentHashMap<String, Entry> entries = new ConcurrentHashMap<String, Entry>();
-    private final long maxBytes;
+    private long maxBytes;
     // Candidate queue is mutated only while holding CacheImpl.lock. The window normally
     // contains 128 entries and expands when a single write needs a larger eviction batch.
     private final ArrayDeque<EvictionCandidate> evictionWindow = new ArrayDeque<EvictionCandidate>();
@@ -110,10 +110,29 @@ public final class MemoryTier {
         }
         usedBytes += weight - (existing == null ? 0L : existing.weight);
 
+        return evictToCapacity();
+    }
+
+    /**
+     * Reserves part of the memory budget for another always-resident cache structure.
+     * Callers must coordinate this mutation with normal writes using their state lock.
+     */
+    public List<String> setMaxBytes(long maxBytes) {
+        if (maxBytes < 0L) {
+            throw new CacheException("Memory tier capacity must not be negative");
+        }
+        this.maxBytes = maxBytes;
+        return evictToCapacity();
+    }
+
+    public long maxBytes() {
+        return maxBytes;
+    }
+
+    private List<String> evictToCapacity() {
         if (usedBytes <= maxBytes) {
             return Collections.emptyList();
         }
-
         List<String> evictedKeys = new ArrayList<String>();
         while (usedBytes > maxBytes) {
             EvictionCandidate candidate = pollValidCandidate();

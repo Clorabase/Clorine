@@ -2,18 +2,23 @@ package com.clorabase.clorine;
 
 import com.clorabase.clorine.codecs.ModelFactory;
 import com.clorabase.clorine.codecs.PayloadCodec;
+import com.clorabase.clorine.codecs.StandaloneCodec;
 import com.clorabase.clorine.codecs.Utf8Codec;
 import com.clorabase.clorine.internals.DiskCoordinator;
 import com.clorabase.clorine.internals.EntryFileIO;
 import com.clorabase.clorine.internals.FileStore;
 import com.clorabase.clorine.internals.MemoryTier;
+import com.clorabase.clorine.internals.StandaloneFile;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -31,8 +36,18 @@ final class ClorineCache implements Cache {
     private final boolean diskPersistenceEnabled;
     private final FileStore fileStore;
     private final DiskCoordinator diskCoordinator;
+    private final StandaloneFile standaloneFile;
 
     private final MemoryTier memory;
+    /** All standalone values and user maps share this single logical namespace. */
+    /** Immutable-by-convention snapshots permit lock-free namespace checks on POJO hot paths. */
+    private volatile Map<String, Object> standaloneValues = new HashMap<String, Object>();
+    /** Removed standalone keys remain reserved until the corresponding file snapshot is durable. */
+    private final Map<String, Long> pendingStandaloneTransitions = new HashMap<String, Long>();
+    private volatile Set<String> pendingStandaloneTransitionKeys = Collections.emptySet();
+    private long standaloneSnapshotVersion;
+    /** Serialized bytes reserved by the always-resident standalone namespace. */
+    private long standaloneMemoryBytes;
     private final Map<String, KeyState> keyStates = new HashMap<String, KeyState>();
     private long clearVersion;
     private volatile boolean closed;
@@ -63,7 +78,19 @@ final class ClorineCache implements Cache {
         if (diskPersistenceEnabled) {
             try {
                 this.fileStore = new FileStore(directory);
-                this.fileStore.initializeDiskUsage(maxDiskBytes);
+                this.standaloneFile = new StandaloneFile(directory, new File(directory, "temporary"));
+                Map<String, Object> restoredStandaloneValues = this.standaloneFile.read();
+                byte[] standalonePayload = StandaloneCodec.encodeMap(restoredStandaloneValues);
+                if (standalonePayload.length > maxMemoryBytes) {
+                    throw new IOException("standalone.clor exceeds the configured memory capacity");
+                }
+                this.standaloneMemoryBytes = restoredStandaloneValues.isEmpty() ? 0L : standalonePayload.length;
+                this.memory.setMaxBytes(maxMemoryBytes - standaloneMemoryBytes);
+                if (StandaloneFile.completeFileSize(standalonePayload.length) > maxDiskBytes) {
+                    throw new IOException("standalone.clor exceeds the configured disk capacity");
+                }
+                this.fileStore.initializeDiskUsage(maxDiskBytes, this.standaloneFile.length());
+                this.standaloneValues = new HashMap<String, Object>(restoredStandaloneValues);
             } catch (IOException e) {
                 throw new CacheException("Unable to initialize Clorine cache directory", e);
             }
@@ -77,6 +104,7 @@ final class ClorineCache implements Cache {
         } else {
             this.fileStore = null;
             this.diskCoordinator = null;
+            this.standaloneFile = null;
         }
     }
 
@@ -91,6 +119,10 @@ final class ClorineCache implements Cache {
         }
         if (value == null) {
             throw new CacheException("Cache value must not be null");
+        }
+        if (StandaloneCodec.isStandaloneValue(value)) {
+            putStandalone(key, keyBytes, value);
+            return;
         }
         final Class<?> modelClass = value.getClass();
         ModelFactory.ModelMetadata modelMetadata = ModelFactory.metadata(modelClass);
@@ -110,6 +142,10 @@ final class ClorineCache implements Cache {
 
             synchronized (lock) {
                 ensureOpen();
+                rejectStandaloneKeyConflict(key);
+                if (payloadLength > memory.maxBytes()) {
+                    throw new CacheException("Entry exceeds available memory cache capacity");
+                }
                 putMemoryLocked(key, value, payloadLength);
             }
             return;
@@ -131,15 +167,16 @@ final class ClorineCache implements Cache {
                 throw new CacheException("Serialized payload exceeds the maximum size");
             }
 
-            final boolean fitsMemory = payloadLength <= maxMemoryBytes;
             final long completeFileSize = FileStore.completeFileSize(keyBytes, payloadLength);
             final boolean fitsDisk = completeFileSize <= maxDiskBytes;
-            if (!fitsMemory && !fitsDisk) {
-                throw new CacheException("Entry exceeds both memory and disk cache capacities");
-            }
 
             synchronized (lock) {
                 ensureOpen();
+                rejectStandaloneKeyConflict(key);
+                final boolean fitsMemory = payloadLength <= memory.maxBytes();
+                if (!fitsMemory && !fitsDisk) {
+                    throw new CacheException("Entry exceeds both memory and disk cache capacities");
+                }
                 KeyState state = stateForKey(key);
                 if (state.modelClass != null && state.modelClass != modelClass) {
                     String associatedClassName = state.modelClass.getName();
@@ -217,12 +254,84 @@ final class ClorineCache implements Cache {
         }
     }
 
+    /**
+     * Stores a supported scalar or user map in the global standalone namespace. Queue acceptance
+     * precedes publication, while the serialized snapshot is written by the ordered disk worker.
+     */
+    private void putStandalone(String key, byte[] keyBytes, Object value) {
+        Object copiedValue = StandaloneCodec.copyValue(value);
+        synchronized (lock) {
+            ensureOpen();
+            if (!standaloneValues.containsKey(key)) {
+                rejectPojoKeyConflict(key, keyBytes);
+            }
+
+            Map<String, Object> replacement = new HashMap<String, Object>(standaloneValues);
+            replacement.put(key, copiedValue);
+            byte[] payload = StandaloneCodec.encodeMap(replacement);
+            if (payload.length > maxMemoryBytes) {
+                throw new CacheException("Standalone data exceeds memory cache capacity");
+            }
+            if (diskPersistenceEnabled
+                    && StandaloneFile.completeFileSize(payload.length) > maxDiskBytes) {
+                throw new CacheException("Standalone data exceeds disk cache capacity");
+            }
+
+            if (diskPersistenceEnabled) {
+                final long acceptedSnapshotVersion = standaloneSnapshotVersion + 1L;
+                diskCoordinator.enqueueStandaloneWrite(standaloneFile, payload, new Runnable() {
+                    @Override
+                    public void run() {
+                        standaloneSnapshotPersisted(acceptedSnapshotVersion);
+                    }
+                });
+                standaloneSnapshotVersion = acceptedSnapshotVersion;
+            }
+            standaloneMemoryBytes = payload.length;
+            updateMemoryCapacityLocked(maxMemoryBytes - standaloneMemoryBytes);
+            standaloneValues = replacement;
+        }
+    }
+
+    /** Must be called while holding {@link #lock}. */
+    private void rejectStandaloneKeyConflict(String key) {
+        if (hasStandaloneKeyOrTransition(key)) {
+            throw new CacheException("Cache key already contains standalone data or has a pending removal; wait for flushAsync() before reusing this key as a POJO");
+        }
+    }
+
+    /** Must be called while holding {@link #lock}. */
+    private void rejectPojoKeyConflict(String key, byte[] keyBytes) {
+        MemoryTier.Entry memoryEntry = memory.get(key);
+        if (memoryEntry != null && memoryEntry.isValid()) {
+            throw new CacheException("Cache key already contains a POJO; remove it before storing standalone data");
+        }
+        KeyState state = keyStates.get(key);
+        if (state != null && (state.modelClass != null || state.diskVisible
+                || state.diskWritePending || state.tombstone)) {
+            throw new CacheException("Cache key already contains or is replacing a POJO; remove it before storing standalone data");
+        }
+        if (diskPersistenceEnabled) {
+            File entryFile = fileStore.fileForKey(keyBytes);
+            if (fileStore.entryExists(entryFile)) {
+                throw new CacheException("Cache key already contains a POJO; remove it before storing standalone data");
+            }
+        }
+    }
+
     @Override
     public <T> T get(String key, Class<T> type) {
         checkBasicLookupArguments(key, type);
         T cachedValue = getMemoryFast(key, type);
         if (cachedValue != null) {
             return cachedValue;
+        }
+        if (StandaloneCodec.isStandaloneType(type)
+                && (type != Object.class || hasStandaloneKeyOrTransition(key))) {
+            return getStandalone(key, type);
+        }
+        if (hasStandaloneKeyOrTransition(key)) {
+            throw new CacheException("Cache key is associated with standalone data, not " + type.getName());
         }
         if (!diskPersistenceEnabled) {
             return getMemoryOnlyAfterFastMiss(key, type);
@@ -235,6 +344,9 @@ final class ClorineCache implements Cache {
         long observedClearVersion = 0L;
         synchronized (lock) {
             ensureOpen();
+            if (hasStandaloneKeyOrTransition(key)) {
+                throw new CacheException("Cache key is associated with standalone data, not " + type.getName());
+            }
             MemoryTier.Entry memoryEntry = memory.get(key);
             if (memoryEntry != null && memoryEntry.isValid()) {
                 if (memoryEntry.value.getClass() != type) {
@@ -313,15 +425,83 @@ final class ClorineCache implements Cache {
         if (cachedValue != null) {
             return completedFuture(cachedValue);
         }
+        if (StandaloneCodec.isStandaloneType(type)
+                && (type != Object.class || hasStandaloneKeyOrTransition(key))) {
+            return completedFuture(getStandalone(key, type));
+        }
+        if (hasStandaloneKeyOrTransition(key)) {
+            throw new CacheException("Cache key is associated with standalone data, not " + type.getName());
+        }
         if (!diskPersistenceEnabled) {
             return completedFuture(getMemoryOnlyAfterFastMiss(key, type));
         }
         return getAsyncValidated(key, type);
     }
 
+    private boolean hasStandaloneKeyOrTransition(String key) {
+        return standaloneValues.containsKey(key) || pendingStandaloneTransitionKeys.contains(key);
+    }
+
+    /** Completion callback from the ordered disk worker. */
+    private void standaloneSnapshotPersisted(long snapshotVersion) {
+        synchronized (lock) {
+            clearStandaloneTransitionsThroughLocked(snapshotVersion);
+        }
+    }
+
+    /** Must be called while holding {@link #lock}. */
+    private void clearStandaloneTransitionsThroughLocked(long snapshotVersion) {
+        Iterator<Map.Entry<String, Long>> iterator = pendingStandaloneTransitions.entrySet().iterator();
+        boolean changed = false;
+        while (iterator.hasNext()) {
+            if (iterator.next().getValue() <= snapshotVersion) {
+                iterator.remove();
+                changed = true;
+            }
+        }
+        if (changed) {
+            pendingStandaloneTransitionKeys = Collections.unmodifiableSet(
+                    new HashSet<String>(pendingStandaloneTransitions.keySet()));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> T getStandalone(String key, Class<T> type) {
+        Utf8Codec.validateCacheKey(key);
+        synchronized (lock) {
+            ensureOpen();
+            if (!standaloneValues.containsKey(key)) {
+                if (pendingStandaloneTransitions.containsKey(key)) {
+                    return null;
+                }
+                MemoryTier.Entry memoryEntry = memory.get(key);
+                KeyState state = keyStates.get(key);
+                boolean hasPojo = memoryEntry != null && memoryEntry.isValid()
+                        || state != null && state.modelClass != null
+                        || diskPersistenceEnabled && fileStore.entryExists(fileStore.fileForKey(key));
+                if (hasPojo) {
+                    throw new CacheException("Cache key is associated with a POJO, not standalone type "
+                            + type.getName());
+                }
+                return null;
+            }
+
+            Object value = standaloneValues.get(key);
+            Class<?> expectedType = StandaloneCodec.boxed(type);
+            if (type != Object.class && !expectedType.isInstance(value)) {
+                throw new CacheException("Cache key is associated with standalone type "
+                        + value.getClass().getName() + ", not " + type.getName());
+            }
+            return (T) StandaloneCodec.copyValue(value);
+        }
+    }
+
     private <T> T getMemoryOnlyAfterFastMiss(String key, Class<T> type) {
         synchronized (lock) {
             ensureOpen();
+            if (hasStandaloneKeyOrTransition(key)) {
+                throw new CacheException("Cache key is associated with standalone data, not " + type.getName());
+            }
             MemoryTier.Entry entry = memory.get(key);
             if (entry == null || !entry.isValid()) {
                 Utf8Codec.validateCacheKey(key);
@@ -367,6 +547,9 @@ final class ClorineCache implements Cache {
     private <T> Future<T> getAsyncValidated(final String key, final Class<T> type) {
         synchronized (lock) {
             ensureOpen();
+            if (hasStandaloneKeyOrTransition(key)) {
+                throw new CacheException("Cache key is associated with standalone data, not " + type.getName());
+            }
             MemoryTier.Entry memoryEntry = memory.get(key);
             if (memoryEntry != null && memoryEntry.isValid()) {
                 if (memoryEntry.value.getClass() != type) {
@@ -456,6 +639,9 @@ final class ClorineCache implements Cache {
         Utf8Codec.validateCacheKey(key);
         synchronized (lock) {
             ensureOpen();
+            if (removeStandaloneLocked(key)) {
+                return;
+            }
             if (!diskPersistenceEnabled) {
                 removeMemoryLocked(key);
                 return;
@@ -493,18 +679,62 @@ final class ClorineCache implements Cache {
         }
     }
 
+    /** Must be called while holding {@link #lock}. */
+    private boolean removeStandaloneLocked(String key) {
+        if (!standaloneValues.containsKey(key)) {
+            return false;
+        }
+        Map<String, Object> replacement = new HashMap<String, Object>(standaloneValues);
+        replacement.remove(key);
+        byte[] replacementPayload = replacement.isEmpty() ? null : StandaloneCodec.encodeMap(replacement);
+        if (diskPersistenceEnabled) {
+            final long acceptedSnapshotVersion = standaloneSnapshotVersion + 1L;
+            Runnable onSuccess = new Runnable() {
+                @Override
+                public void run() {
+                    standaloneSnapshotPersisted(acceptedSnapshotVersion);
+                }
+            };
+            if (replacement.isEmpty()) {
+                diskCoordinator.enqueueStandaloneClear(standaloneFile, onSuccess);
+            } else {
+                diskCoordinator.enqueueStandaloneWrite(standaloneFile, replacementPayload, onSuccess);
+            }
+            standaloneSnapshotVersion = acceptedSnapshotVersion;
+            pendingStandaloneTransitions.put(key, acceptedSnapshotVersion);
+            pendingStandaloneTransitionKeys = Collections.unmodifiableSet(
+                    new HashSet<String>(pendingStandaloneTransitions.keySet()));
+        }
+        standaloneMemoryBytes = replacementPayload == null ? 0L : replacementPayload.length;
+        updateMemoryCapacityLocked(maxMemoryBytes - standaloneMemoryBytes);
+        standaloneValues = replacement;
+        return true;
+    }
+
     @Override
     public void clear() {
         synchronized (lock) {
             ensureOpen();
             if (!diskPersistenceEnabled) {
+                standaloneValues = new HashMap<String, Object>();
+                standaloneMemoryBytes = 0L;
+                memory.setMaxBytes(maxMemoryBytes);
                 memory.clear();
                 return;
             }
-            diskCoordinator.enqueueClear(new DiskCoordinator.Completion() {
+            final long acceptedSnapshotVersion = standaloneSnapshotVersion + 1L;
+            for (String key : standaloneValues.keySet()) {
+                pendingStandaloneTransitions.put(key, acceptedSnapshotVersion);
+            }
+            pendingStandaloneTransitionKeys = Collections.unmodifiableSet(
+                    new HashSet<String>(pendingStandaloneTransitions.keySet()));
+            diskCoordinator.enqueueClear(standaloneFile, new DiskCoordinator.Completion() {
                 @Override
                 public void onComplete(DiskCoordinator.MutationResult result) {
                     synchronized (lock) {
+                        if (result.succeeded()) {
+                            clearStandaloneTransitionsThroughLocked(acceptedSnapshotVersion);
+                        }
                         long knownSize = result.succeeded() ? 0L : -1L;
                         for (KeyState state : keyStates.values()) {
                             diskCoordinator.setWorkerDiskSize(state.diskState, knownSize);
@@ -513,6 +743,10 @@ final class ClorineCache implements Cache {
                 }
             });
 
+            standaloneSnapshotVersion = acceptedSnapshotVersion;
+            standaloneValues = new HashMap<String, Object>();
+            standaloneMemoryBytes = 0L;
+            memory.setMaxBytes(maxMemoryBytes);
             memory.clear();
             clearVersion++;
             Iterator<Map.Entry<String, KeyState>> iterator = keyStates.entrySet().iterator();
@@ -657,7 +891,7 @@ final class ClorineCache implements Cache {
                 }
                 if (unchanged) {
                     state.modelClass = type;
-                    if (payload.length <= maxMemoryBytes) {
+                    if (payload.length <= memory.maxBytes()) {
                         putMemoryLocked(key, model, payload.length);
                     }
                 }
@@ -786,6 +1020,19 @@ final class ClorineCache implements Cache {
         return null;
     }
 
+
+    /**
+     * Must be called while holding {@code lock}.
+     */
+    private void updateMemoryCapacityLocked(long capacityBytes) {
+        List<String> evictedKeys = memory.setMaxBytes(capacityBytes);
+        for (String evictedKey : evictedKeys) {
+            KeyState evictedState = keyStates.get(evictedKey);
+            if (evictedState != null) {
+                cleanupStateIfUnused(evictedKey, evictedState);
+            }
+        }
+    }
 
     /**
      * Must be called while holding {@code lock}.

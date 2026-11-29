@@ -160,7 +160,31 @@ public final class DiskCoordinator {
     }
 
     public void enqueueClear(Completion completion) {
-        enqueueMutation("clear cache entries", new ClearTask(completion));
+        enqueueClear(null, completion);
+    }
+
+    /** Queues an atomic snapshot of the global standalone-value file. */
+    public void enqueueStandaloneWrite(StandaloneFile standaloneFile, byte[] payload,
+                                       Runnable onSuccess) {
+        if (standaloneFile == null || payload == null) {
+            throw new IllegalArgumentException("Standalone file and payload must not be null");
+        }
+        enqueueMutation("write standalone data",
+                new StandaloneWriteTask(standaloneFile, payload, false, onSuccess));
+    }
+
+    /** Queues deletion of the global standalone-value file. */
+    public void enqueueStandaloneClear(StandaloneFile standaloneFile, Runnable onSuccess) {
+        if (standaloneFile == null) {
+            throw new IllegalArgumentException("Standalone file must not be null");
+        }
+        enqueueMutation("clear standalone data",
+                new StandaloneWriteTask(standaloneFile, null, true, onSuccess));
+    }
+
+    /** Queues one clear barrier for both the POJO entry tier and standalone namespace. */
+    public void enqueueClear(StandaloneFile standaloneFile, Completion completion) {
+        enqueueMutation("clear cache entries", new ClearTask(standaloneFile, completion));
     }
 
     private void enqueueMutation(String operation, Runnable task) {
@@ -333,10 +357,77 @@ public final class DiskCoordinator {
         }
     }
 
+    /**
+     * Serializes standalone snapshots with ordinary entry writes and includes the global file
+     * in the same disk-capacity accounting. The payload is an immutable producer-owned snapshot.
+     */
+    private final class StandaloneWriteTask implements Runnable {
+        private final StandaloneFile standaloneFile;
+        private final byte[] payload;
+        private final boolean clear;
+        private final Runnable onSuccess;
+
+        StandaloneWriteTask(StandaloneFile standaloneFile, byte[] payload, boolean clear,
+                            Runnable onSuccess) {
+            this.standaloneFile = standaloneFile;
+            this.payload = payload;
+            this.clear = clear;
+            this.onSuccess = onSuccess;
+        }
+
+        @Override
+        public void run() {
+            Exception failure = null;
+            boolean writeLockHeld = false;
+            long previousSize = -1L;
+            try {
+                diskIoLock.writeLock().lock();
+                writeLockHeld = true;
+                previousSize = standaloneFile.length();
+                long nextSize = clear ? 0L : StandaloneFile.completeFileSize(payload.length);
+                fileStore.updateExternalDiskBytes(nextSize, maxDiskBytes, evictionListener);
+                try {
+                    if (clear) {
+                        standaloneFile.clear();
+                    } else {
+                        standaloneFile.writeEncoded(payload);
+                    }
+                } catch (Exception writeFailure) {
+                    try {
+                        fileStore.updateExternalDiskBytes(previousSize, maxDiskBytes, evictionListener);
+                    } catch (Exception accountingFailure) {
+                        writeFailure.addSuppressed(accountingFailure);
+                    }
+                    throw writeFailure;
+                }
+            } catch (Exception e) {
+                failure = e;
+            } finally {
+                if (writeLockHeld) {
+                    diskIoLock.writeLock().unlock();
+                }
+            }
+
+            if (failure != null) {
+                recordFailure(clear ? "Asynchronous standalone clear failed"
+                        : "Asynchronous standalone write failed", failure);
+            } else if (onSuccess != null) {
+                try {
+                    onSuccess.run();
+                } catch (RuntimeException callbackFailure) {
+                    recordFailure("Standalone mutation completion callback failed", callbackFailure);
+                }
+            }
+            pendingMutations.decrementAndGet();
+        }
+    }
+
     private final class ClearTask implements Runnable {
+        private final StandaloneFile standaloneFile;
         private final Completion completion;
 
-        ClearTask(Completion completion) {
+        ClearTask(StandaloneFile standaloneFile, Completion completion) {
+            this.standaloneFile = standaloneFile;
             this.completion = completion;
         }
 
@@ -349,6 +440,10 @@ public final class DiskCoordinator {
                 diskIoLock.writeLock().lock();
                 writeLockHeld = true;
                 try {
+                    if (standaloneFile != null) {
+                        standaloneFile.clear();
+                        fileStore.updateExternalDiskBytes(0L, maxDiskBytes, evictionListener);
+                    }
                     fileStore.clearEntries();
                     succeeded = true;
                 } catch (Exception e) {

@@ -25,6 +25,8 @@ public final class FileStore {
      * Exact byte count; mutations are ordered, with concurrent invalid-read cleanup serialized.
      */
     private long diskBytes;
+    /** Bytes reserved by the root-level standalone.clor file, which is not in entries/. */
+    private long externalDiskBytes;
     private final DiskEvictionIndex.EvictionAction evictionAction;
 
     public FileStore(File rootDirectory) throws IOException {
@@ -44,8 +46,40 @@ public final class FileStore {
     }
 
     public void initializeDiskUsage(long maxDiskBytes) throws IOException {
-        diskBytes = evictionIndex.initialize(maxDiskBytes);
+        initializeDiskUsage(maxDiskBytes, 0L);
+    }
+
+    /** Includes root-level cache files in the shared disk capacity calculation. */
+    public void initializeDiskUsage(long maxDiskBytes, long externalBytes) throws IOException {
+        if (externalBytes < 0L) {
+            throw new IOException("External cache file size must not be negative");
+        }
+        externalDiskBytes = externalBytes;
+        diskBytes = safeAdd(evictionIndex.initialize(maxDiskBytes), externalDiskBytes);
         evictIfRequired(maxDiskBytes, null, null);
+    }
+
+    /**
+     * Updates the reserved size of a root-level file and evicts ordinary entries if needed.
+     * Callers must serialize this with other disk mutations (DiskCoordinator's write lock).
+     */
+    public void updateExternalDiskBytes(long newExternalBytes, long maxDiskBytes,
+                                        EvictionListener listener) throws IOException {
+        if (newExternalBytes < 0L) {
+            throw new IOException("External cache file size must not be negative");
+        }
+        long previousExternalBytes = externalDiskBytes;
+        diskBytes = safeAdd(Math.max(0L, diskBytes - previousExternalBytes), newExternalBytes);
+        externalDiskBytes = newExternalBytes;
+        try {
+            evictIfRequired(maxDiskBytes, null, listener);
+        } catch (IOException failure) {
+            // Keep accounting consistent with the still-current external file. Ordinary entries
+            // already evicted while trying to make room remain evicted, as with a failed write.
+            diskBytes = safeAdd(Math.max(0L, diskBytes - newExternalBytes), previousExternalBytes);
+            externalDiskBytes = previousExternalBytes;
+            throw failure;
+        }
     }
 
     public File fileForKey(String key) {
