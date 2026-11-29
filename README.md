@@ -1,6 +1,6 @@
 
 <h1 align="center">
-  <img src="/banner.png" alt="Markdownify" width="800">
+  <img src="/banner.png" alt="Markdownify" width="700">
 </h1>
 
 <h4 align="center"> Fastest LRU In-memory & on-disk caching library for java apps.</h4>
