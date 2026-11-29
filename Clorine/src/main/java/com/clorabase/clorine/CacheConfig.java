@@ -3,7 +3,7 @@ package com.clorabase.clorine;
 /**
  * Immutable capacity and executor configuration for a Clorine cache.
  *
- * <p>Capacity bounds are specified directly in kilobytes (KB).
+ * <p>Capacity bounds are specified directly in kibibytes (KiB).
  */
 public record CacheConfig(long maxMemoryKb, long maxDiskKb, int maxPendingOperations) {
     public static final long DEFAULT_MEMORY_CAPACITY_KB = 10;
@@ -11,7 +11,7 @@ public record CacheConfig(long maxMemoryKb, long maxDiskKb, int maxPendingOperat
     public static final int DEFAULT_PENDING_OPERATION_CAPACITY = 1024;
 
     /**
-     * Creates the default configuration (10 MiB memory, 100 MiB disk).
+     * Creates the default configuration (10 KiB memory, 100 KiB disk).
      */
     public CacheConfig() {
         this(DEFAULT_MEMORY_CAPACITY_KB, DEFAULT_DISK_CAPACITY_KB, DEFAULT_PENDING_OPERATION_CAPACITY);
