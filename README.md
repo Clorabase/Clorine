@@ -1,10 +1,6 @@
 
 <h1 align="center">
-  <br>
-  <a href="http://www.amitmerchant.com/electron-markdownify"><img src="https://energyeducation.ca/wiki/images/2/25/Cl.png" alt="Markdownify" width="250"></a>
-  <br>
-  Clorine
-  <br>
+  <img src="/banner.png" alt="Markdownify" width="800">
 </h1>
 
 <h4 align="center"> Fastest LRU In-memory & on-disk caching library for java apps.</h4>
@@ -30,7 +26,7 @@
   <a href="#building-from-source">Build from Source</a>
 </p>
 
-<img src="/banner.png" alt="Markdownify" width="1000">
+---
 
 Clorine is a simple and easy to use caching library for java. It uses LRU (Least recently used) algorithim for saving and deleting cache. This library facilates In-memory cache along with disk cache. Means that your cache is actually sotred on the disk but a another in-memory cache is also created when you use that cache frequently to save time.
 
