@@ -23,11 +23,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SDKs & Lib"
-include ':app'
-include ':CloremDB'
-include ':ClorastoreDB'
-include ':Instagram4j:web'
-include ':Instagram4j:mobile'
-include ':JsonAndroid'
+rootProject.name = "Clorine"
 include ':Clorine'
