@@ -1,26 +1,26 @@
-import org.gradle.kotlin.dsl.testRuntimeOnly
+import org.gradle.api.tasks.compile.JavaCompile
 
 plugins {
-    id("java-library")
+    `java-library`
+}
+
+
+dependencies {
+    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.2")
 }
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21
+    withSourcesJar()
+    withJavadocJar()
 }
 
-// Keep JMH and its annotation processor out of the library and unit tests.
-val jmh = sourceSets.create("jmh") {
-    compileClasspath += sourceSets.main.get().output
-    runtimeClasspath += sourceSets.main.get().output
-}
-
-dependencies {
-    testImplementation(platform("org.junit:junit-bom:6.1.3"))
-    testImplementation("org.junit.jupiter:junit-jupiter")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
-    add(jmh.implementationConfigurationName, "org.openjdk.jmh:jmh-core:1.37")
-    add(jmh.annotationProcessorConfigurationName, "org.openjdk.jmh:jmh-generator-annprocess:1.37")
+tasks.withType<JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
+    // The library uses records and other Java 21 language/API features.
+    options.release.set(21)
 }
 
 tasks.test {
@@ -35,13 +35,25 @@ tasks.jar {
         attributes(
             "Implementation-Title" to "Clorine",
             "Implementation-Version" to project.version,
-            "Automatic-Module-Name" to "io.clorine"
+            "Automatic-Module-Name" to "com.clorabase.clorine"
         )
     }
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
 }
 
+
+
+// Keep JMH and its annotation processor out of the library and unit tests.
+val jmh = sourceSets.create("jmh") {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+
+dependencies {
+    add(jmh.implementationConfigurationName, "org.openjdk.jmh:jmh-core:1.37")
+    add(jmh.annotationProcessorConfigurationName, "org.openjdk.jmh:jmh-generator-annprocess:1.37")
+}
 
 val jmhJar = tasks.register<Jar>("jmhJar") {
     group = "benchmark"
@@ -67,10 +79,11 @@ tasks.register<JavaExec>("benchmark") {
 
 tasks.register<JavaExec>("jmhSmoke") {
     group = "verification"
-    description = "Short forked smoke run of every JMH workload; not a performance baseline."
+    description = "Short forked smoke run of the four synchronous cache workloads; not a performance baseline."
     dependsOn(jmhJar)
     classpath = files(jmhJar.flatMap { it.archiveFile })
     mainClass.set("org.openjdk.jmh.Main")
-    args("io.clorine.benchmark.*", "-wi", "0", "-i", "1", "-r", "100ms",
-        "-f", "1", "-t", "2", "-p", "payloadBytes=256", "-foe", "true")
+    args("com\\.clorabase\\.clorine\\.benchmark\\.ClorineBenchmark\\.(memoryRead|diskRead|mix|diskWrite)",
+        "-wi", "0", "-i", "1", "-r", "100ms", "-f", "1", "-t", "2",
+        "-p", "payloadBytes=256", "-foe", "true")
 }
