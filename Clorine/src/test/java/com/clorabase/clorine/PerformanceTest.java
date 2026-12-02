@@ -1,8 +1,5 @@
 package com.clorabase.clorine;
 
-import com.clorabase.clorine.Cache;
-import com.clorabase.clorine.CacheConfig;
-import com.clorabase.clorine.Clorine;
 
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
@@ -11,14 +8,12 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.HashMap;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Locale;
-import java.util.SplittableRandom;
 import java.util.Set;
+import java.util.SplittableRandom;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -26,23 +21,21 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Standalone distributed-key throughput harness.
+ * Dependency-free distributed-key throughput harness for the four synchronous workloads:
+ * memory read, disk read, a 75% read / 25% write mix, and durable disk write.
  *
  * <p>This class has no JUnit or third-party dependency. Compile it together with
  * {@code src/main/java}, then run, for example:
  *
  * <pre>
  * java com.clorabase.clorine.PerformanceTest --threads=1,4,8 --trials=5 --warmup=true --operations=100000
- * java com.clorabase.clorine.PerformanceTest --workloads=memory_get_distributed,memory_miss_distributed,memory_mix_80_15_5_distributed --threads=1,4,8
+ * java com.clorabase.clorine.PerformanceTest --workloads=memory_read,disk_read,mix,disk_write --threads=1,4,8
  * </pre>
  *
- * <p>Every read workload rotates across 2,048 keys; no hot-key read workload is included.
- * {@code --threads} accepts one count or a comma-separated list. {@code --operations} is
- * the number of operations performed by each worker in each trial. Thread creation and
- * readiness synchronization are outside the measured interval.
- *
- * <p>Disk writes are flushed in batches so reported throughput includes completed writes
- * without paying a flush-barrier cost for every individual operation.
+ * <p>Read workloads rotate across 2,048 keys. {@code --threads} accepts one count or a
+ * comma-separated list. {@code --operations} is the number of operations performed by
+ * each worker in each trial. Thread creation and readiness synchronization are outside
+ * the measured interval. Disk writes include a flush barrier for every operation.
  */
 public final class PerformanceTest {
     private static final int DEFAULT_TRIALS = 3;
@@ -54,14 +47,10 @@ public final class PerformanceTest {
     private static final int KEY_MASK = KEY_COUNT - 1;
     private static final int KEY_STRIDE = 97;
     private static final int WORKER_KEY_OFFSET = 251;
-    private static final int STANDALONE_KEY_COUNT = 256;
-    private static final int STANDALONE_KEY_MASK = STANDALONE_KEY_COUNT - 1;
-    private static final int STANDALONE_MIX_KEY_COUNT = 64;
-    private static final int STANDALONE_MIX_KEY_MASK = STANDALONE_MIX_KEY_COUNT - 1;
     private static final long MEMORY_CAPACITY_KB = 64L * 1024L;
     private static final long DISK_CAPACITY_KB = 512L * 1024L;
     private static final int MAX_PENDING_OPERATIONS = 4096;
-    private static final int DISK_WRITE_FLUSH_BATCH = 64;
+    private static final int MAX_MUTATIONS_BEFORE_FLUSH = 8;
     private static final int PAYLOAD_BYTES = 1024;
 
     private static volatile int blackhole;
@@ -103,7 +92,7 @@ public final class PerformanceTest {
 
                 List<WorkloadResult> threadResults = new ArrayList<WorkloadResult>();
                 for (Workload workload : workloads) {
-                    threadResults.add(new WorkloadResult(workload.name, threadCount, parameters.trials));
+                    threadResults.add(new WorkloadResult(workload.displayName, threadCount, parameters.trials));
                 }
 
                 // Rotate workload order between trials to reduce fixed-order thermal/cache bias.
@@ -128,9 +117,9 @@ public final class PerformanceTest {
     }
 
     private static List<Workload> createWorkloads() {
-        List<Workload> workloads = new ArrayList<Workload>();
+        List<Workload> workloads = new ArrayList<Workload>(4);
 
-        workloads.add(new Workload("memory_get_distributed") {
+        workloads.add(new Workload("memory_read", "Memory read") {
             @Override
             Object execute(BenchmarkState state, int operations, int workerIndex) {
                 int accumulator = 0;
@@ -143,158 +132,7 @@ public final class PerformanceTest {
             }
         });
 
-        workloads.add(new Workload("memory_get_async_distributed") {
-            @Override
-            Object execute(BenchmarkState state, int operations, int workerIndex) throws Exception {
-                int accumulator = 0;
-                for (int i = 0; i < operations; i++) {
-                    BenchmarkRecord value = state.memoryCache.getAsync(
-                            keyAt(state.memoryReadKeys, workerIndex, i), BenchmarkRecord.class).get();
-                    accumulator = 31 * accumulator + System.identityHashCode(value);
-                }
-                return Integer.valueOf(accumulator);
-            }
-        });
-
-        workloads.add(new Workload("memory_put_distributed") {
-            @Override
-            Object execute(BenchmarkState state, int operations, int workerIndex) {
-                for (int i = 0; i < operations; i++) {
-                    state.memoryCache.put(keyAt(state.memoryWriteKeys, workerIndex, i), state.record);
-                }
-                return state.record;
-            }
-        });
-
-        workloads.add(new Workload("memory_miss_distributed") {
-            @Override
-            Object execute(BenchmarkState state, int operations, int workerIndex) {
-                long misses = 0L;
-                for (int i = 0; i < operations; i++) {
-                    if (state.memoryCache.get(keyAt(state.memoryMissKeys, workerIndex, i),
-                            BenchmarkRecord.class) == null) {
-                        misses++;
-                    }
-                }
-                // Return a non-null value so the harness can consume the worker result.
-                return Long.valueOf(misses + state.record.id);
-            }
-        });
-
-        workloads.add(new Workload("memory_mix_80_15_5_distributed") {
-            @Override
-            Object execute(BenchmarkState state, int operations, int workerIndex) {
-                SplittableRandom random = new SplittableRandom(12345L + workerIndex);
-                int accumulator = 0;
-                for (int i = 0; i < operations; i++) {
-                    String key = keyAt(state.memoryMixKeys, workerIndex, i);
-                    int choice = random.nextInt(100);
-                    if (choice < 80) {
-                        BenchmarkRecord value = state.memoryMixCache.get(key, BenchmarkRecord.class);
-                        accumulator = 31 * accumulator + System.identityHashCode(value);
-                    } else if (choice < 95) {
-                        state.memoryMixCache.put(key, state.record);
-                    } else {
-                        state.memoryMixCache.remove(key);
-                    }
-                }
-                return Integer.valueOf(accumulator);
-            }
-        });
-
-        workloads.add(new Workload("standalone_get_distributed") {
-            @Override
-            Object execute(BenchmarkState state, int operations, int workerIndex) {
-                int accumulator = 0;
-                for (int i = 0; i < operations; i++) {
-                    String value = state.standaloneStringCache.get(
-                            standaloneKeyAt(state.standaloneStringKeys, workerIndex, i), String.class);
-                    accumulator = 31 * accumulator + System.identityHashCode(value);
-                }
-                return Integer.valueOf(accumulator);
-            }
-        });
-
-        workloads.add(new Workload("standalone_array_get_distributed") {
-            @Override
-            Object execute(BenchmarkState state, int operations, int workerIndex) {
-                int accumulator = 0;
-                for (int i = 0; i < operations; i++) {
-                    int[] value = state.standaloneArrayCache.get(
-                            standaloneKeyAt(state.standaloneArrayKeys, workerIndex, i), int[].class);
-                    accumulator = 31 * accumulator + System.identityHashCode(value);
-                }
-                return Integer.valueOf(accumulator);
-            }
-        });
-
-        workloads.add(new Workload("standalone_map_get_distributed") {
-            @Override
-            Object execute(BenchmarkState state, int operations, int workerIndex) {
-                int accumulator = 0;
-                for (int i = 0; i < operations; i++) {
-                    Map<?, ?> value = state.standaloneMapCache.get(
-                            standaloneKeyAt(state.standaloneMapKeys, workerIndex, i), Map.class);
-                    accumulator = 31 * accumulator + System.identityHashCode(value);
-                }
-                return Integer.valueOf(accumulator);
-            }
-        });
-
-        workloads.add(new Workload("standalone_put_distributed") {
-            @Override
-            Object execute(BenchmarkState state, int operations, int workerIndex) {
-                for (int i = 0; i < operations; i++) {
-                    state.standalonePutCache.put(
-                            standaloneKeyAt(state.standalonePutKeys, workerIndex, i), state.standalonePutPayload);
-                }
-                return state.standalonePutPayload;
-            }
-        });
-
-        workloads.add(new Workload("standalone_mix_80_15_5_distributed") {
-            @Override
-            Object execute(BenchmarkState state, int operations, int workerIndex) {
-                SplittableRandom random = new SplittableRandom(54321L + workerIndex);
-                int accumulator = 0;
-                for (int i = 0; i < operations; i++) {
-                    String key = standaloneMixKeyAt(state.standaloneMixKeys, workerIndex, i);
-                    int choice = random.nextInt(100);
-                    if (choice < 80) {
-                        String value = state.standaloneMixCache.get(key, String.class);
-                        accumulator = 31 * accumulator + System.identityHashCode(value);
-                    } else if (choice < 95) {
-                        state.standaloneMixCache.put(key, state.standaloneMixPayload);
-                    } else {
-                        state.standaloneMixCache.remove(key);
-                    }
-                }
-                return Integer.valueOf(accumulator);
-            }
-        });
-
-        workloads.add(new Workload("standalone_disk_put_completed_distributed") {
-            @Override
-            Object execute(BenchmarkState state, int operations, int workerIndex) throws Exception {
-                int pendingInBatch = 0;
-                for (int i = 0; i < operations; i++) {
-                    state.standaloneDiskWriteCache.put(
-                            standaloneMixKeyAt(state.standaloneDiskWriteKeys, workerIndex, i),
-                            state.standaloneDiskWritePayload);
-                    pendingInBatch++;
-                    if (pendingInBatch == DISK_WRITE_FLUSH_BATCH) {
-                        state.standaloneDiskWriteCache.flushAsync().get();
-                        pendingInBatch = 0;
-                    }
-                }
-                if (pendingInBatch != 0) {
-                    state.standaloneDiskWriteCache.flushAsync().get();
-                }
-                return state.standaloneDiskWritePayload;
-            }
-        });
-
-        workloads.add(new Workload("disk_get_sync_distributed") {
+        workloads.add(new Workload("disk_read", "Disk read") {
             @Override
             Object execute(BenchmarkState state, int operations, int workerIndex) {
                 int accumulator = 0;
@@ -307,32 +145,37 @@ public final class PerformanceTest {
             }
         });
 
-        workloads.add(new Workload("disk_get_async_distributed") {
+        workloads.add(new Workload("mix", "Mix 75R/25W") {
             @Override
             Object execute(BenchmarkState state, int operations, int workerIndex) throws Exception {
+                SplittableRandom random = new SplittableRandom(12345L + workerIndex);
                 int accumulator = 0;
+                int pendingMutations = 0;
                 for (int i = 0; i < operations; i++) {
-                    BenchmarkRecord value = state.diskReadCache.getAsync(
-                            keyAt(state.diskReadKeys, workerIndex, i), BenchmarkRecord.class).get();
-                    accumulator = 31 * accumulator + System.identityHashCode(value);
+                    String key = keyAt(state.mixKeys, workerIndex, i);
+                    int choice = random.nextInt(100);
+                    if (choice < 75) {
+                        BenchmarkRecord value = state.mixCache.get(key, BenchmarkRecord.class);
+                        accumulator = 31 * accumulator + System.identityHashCode(value);
+                    } else {
+                        state.mixCache.put(key, state.record);
+                        if (++pendingMutations >= MAX_MUTATIONS_BEFORE_FLUSH) {
+                            state.mixCache.flushAsync().get();
+                            pendingMutations = 0;
+                        }
+                    }
                 }
+                if (pendingMutations != 0) state.mixCache.flushAsync().get();
                 return Integer.valueOf(accumulator);
             }
         });
 
-        workloads.add(new Workload("disk_put_completed_distributed") {
+        workloads.add(new Workload("disk_write", "Disk write") {
             @Override
             Object execute(BenchmarkState state, int operations, int workerIndex) throws Exception {
-                int pendingInBatch = 0;
                 for (int i = 0; i < operations; i++) {
-                    state.diskWriteCache.put(keyAt(state.diskWriteKeys, workerIndex, i), state.record);
-                    pendingInBatch++;
-                    if (pendingInBatch == DISK_WRITE_FLUSH_BATCH) {
-                        state.diskWriteCache.flushAsync().get();
-                        pendingInBatch = 0;
-                    }
-                }
-                if (pendingInBatch != 0) {
+                    state.diskWriteCache.put(
+                            keyAt(state.diskWriteKeys, workerIndex, i), state.record);
                     state.diskWriteCache.flushAsync().get();
                 }
                 return state.record;
@@ -364,17 +207,6 @@ public final class PerformanceTest {
 
     private static String keyAt(String[] keys, int workerIndex, int operationIndex) {
         int index = (workerIndex * WORKER_KEY_OFFSET + operationIndex * KEY_STRIDE) & KEY_MASK;
-        return keys[index];
-    }
-
-    private static String standaloneKeyAt(String[] keys, int workerIndex, int operationIndex) {
-        int mask = keys.length - 1;
-        int index = (workerIndex * 31 + operationIndex * 37) & mask;
-        return keys[index];
-    }
-
-    private static String standaloneMixKeyAt(String[] keys, int workerIndex, int operationIndex) {
-        int index = (workerIndex * 17 + operationIndex * 13) & (keys.length - 1);
         return keys[index];
     }
 
@@ -486,9 +318,7 @@ public final class PerformanceTest {
             json.append(parameters.threads[i]);
         }
         json.append("],\"workloads\":").append(results.size()).append(',');
-        json.append("\"key_count\":").append(KEY_COUNT).append(',');
-        json.append("\"standalone_key_count\":").append(STANDALONE_KEY_COUNT).append(',');
-        json.append("\"disk_write_flush_batch\":").append(DISK_WRITE_FLUSH_BATCH).append("},");
+        json.append("\"key_count\":").append(KEY_COUNT).append("},");
         json.append("\"parameters\":{");
         json.append("\"trials\":").append(parameters.trials).append(',');
         json.append("\"warmup\":").append(parameters.warmup).append(',');
@@ -648,7 +478,13 @@ public final class PerformanceTest {
 
     private abstract static class Workload {
         final String name;
-        Workload(String name) { this.name = name; }
+        final String displayName;
+
+        Workload(String name, String displayName) {
+            this.name = name;
+            this.displayName = displayName;
+        }
+
         abstract Object execute(BenchmarkState state, int operations, int workerIndex) throws Exception;
     }
 
@@ -699,69 +535,31 @@ public final class PerformanceTest {
     private static final class BenchmarkState {
         Path root;
         Cache memoryCache;
-        Cache memoryMixCache;
         Cache diskReadCache;
         Cache diskWriteCache;
-        Cache standaloneStringCache;
-        Cache standaloneArrayCache;
-        Cache standaloneMapCache;
-        Cache standalonePutCache;
-        Cache standaloneMixCache;
-        Cache standaloneDiskWriteCache;
+        Cache mixCache;
         BenchmarkRecord record;
         String[] memoryReadKeys;
-        String[] memoryWriteKeys;
-        String[] memoryMissKeys;
-        String[] memoryMixKeys;
         String[] diskReadKeys;
         String[] diskWriteKeys;
-        String[] standaloneStringKeys;
-        String[] standaloneArrayKeys;
-        String[] standaloneMapKeys;
-        String[] standalonePutKeys;
-        String[] standaloneMixKeys;
-        String[] standaloneDiskWriteKeys;
-        String standaloneLargePayload;
-        String standalonePutPayload;
-        String standaloneMixPayload;
-        String standaloneDiskWritePayload;
-        int[] standaloneArrayPayload;
-        Map<String, Object> standaloneMapPayload;
+        String[] mixKeys;
 
         void setup(List<Workload> workloads) throws Exception {
             Set<String> names = new HashSet<String>();
             for (Workload workload : workloads) names.add(workload.name);
-            boolean needsMemory = names.contains("memory_get_distributed")
-                    || names.contains("memory_get_async_distributed")
-                    || names.contains("memory_put_distributed")
-                    || names.contains("memory_miss_distributed");
-            boolean needsMemoryMix = names.contains("memory_mix_80_15_5_distributed");
-            boolean needsDiskRead = names.contains("disk_get_sync_distributed")
-                    || names.contains("disk_get_async_distributed");
-            boolean needsDiskWrite = names.contains("disk_put_completed_distributed");
-            boolean needsStandaloneString = names.contains("standalone_get_distributed");
-            boolean needsStandaloneArray = names.contains("standalone_array_get_distributed");
-            boolean needsStandaloneMap = names.contains("standalone_map_get_distributed");
-            boolean needsStandalonePut = names.contains("standalone_put_distributed");
-            boolean needsStandaloneMix = names.contains("standalone_mix_80_15_5_distributed");
-            boolean needsStandaloneDiskWrite = names.contains("standalone_disk_put_completed_distributed");
+            boolean needsMemoryRead = names.contains("memory_read");
+            boolean needsDiskRead = names.contains("disk_read");
+            boolean needsMix = names.contains("mix");
+            boolean needsDiskWrite = names.contains("disk_write");
 
             root = Files.createTempDirectory("clorine-performance-");
             try {
                 record = new BenchmarkRecord(42L, PAYLOAD_BYTES);
-                if (needsMemory) {
+                if (needsMemoryRead) {
                     memoryCache = Clorine.createMemoryOnly(new CacheConfig(
                             MEMORY_CAPACITY_KB, DISK_CAPACITY_KB, MAX_PENDING_OPERATIONS));
                     memoryReadKeys = createKeys("memory-read:");
-                    memoryWriteKeys = createKeys("memory-write:");
-                    memoryMissKeys = createKeys("memory-miss:");
                     for (String key : memoryReadKeys) memoryCache.put(key, record);
-                }
-                if (needsMemoryMix) {
-                    memoryMixCache = Clorine.createMemoryOnly(new CacheConfig(
-                            MEMORY_CAPACITY_KB, DISK_CAPACITY_KB, MAX_PENDING_OPERATIONS));
-                    memoryMixKeys = createKeys("memory-mix:");
-                    for (String key : memoryMixKeys) memoryMixCache.put(key, record);
                 }
                 if (needsDiskRead) {
                     diskReadCache = createDiskCache("disk-read", 1L);
@@ -769,56 +567,17 @@ public final class PerformanceTest {
                     for (String key : diskReadKeys) diskReadCache.put(key, record);
                     diskReadCache.flushAsync().get();
                 }
+                if (needsMix) {
+                    mixCache = createDiskCache("mix", 128L * 1024L);
+                    mixKeys = createKeys("mix:");
+                    for (String key : mixKeys) mixCache.put(key, record);
+                    mixCache.flushAsync().get();
+                }
                 if (needsDiskWrite) {
                     diskWriteCache = createDiskCache("disk-write", 1L);
                     diskWriteKeys = createKeys("disk-write:");
                 }
 
-                if (needsStandaloneString) {
-                    standaloneStringCache = createStandaloneMemoryCache();
-                    standaloneStringKeys = createStandaloneKeys("standalone-string:", STANDALONE_KEY_COUNT);
-                    standaloneLargePayload = repeat('s', 2048);
-                    for (String key : standaloneStringKeys) standaloneStringCache.put(key, standaloneLargePayload);
-                }
-                if (needsStandaloneArray) {
-                    standaloneArrayCache = createStandaloneMemoryCache();
-                    standaloneArrayKeys = createStandaloneKeys("standalone-array:", STANDALONE_KEY_COUNT);
-                    standaloneArrayPayload = new int[512];
-                    for (int i = 0; i < standaloneArrayPayload.length; i++) standaloneArrayPayload[i] = i;
-                    for (String key : standaloneArrayKeys) standaloneArrayCache.put(key, standaloneArrayPayload);
-                }
-                if (needsStandaloneMap) {
-                    standaloneMapCache = createStandaloneMemoryCache();
-                    standaloneMapKeys = createStandaloneKeys("standalone-map:", STANDALONE_KEY_COUNT);
-                    Map<String, Object> nested = new HashMap<String, Object>();
-                    nested.put("enabled", Boolean.TRUE);
-                    nested.put("samples", new int[128]);
-                    standaloneMapPayload = new HashMap<String, Object>();
-                    standaloneMapPayload.put("body", repeat('m', 512));
-                    standaloneMapPayload.put("nested", nested);
-                    for (String key : standaloneMapKeys) standaloneMapCache.put(key, standaloneMapPayload);
-                }
-                if (needsStandalonePut) {
-                    standalonePutCache = createStandaloneMemoryCache();
-                    standalonePutKeys = createStandaloneKeys("standalone-put:", STANDALONE_MIX_KEY_COUNT);
-                    standalonePutPayload = "put-" + repeat('p', 124);
-                    for (String key : standalonePutKeys) standalonePutCache.put(key, standalonePutPayload);
-                }
-                if (needsStandaloneMix) {
-                    standaloneMixCache = createStandaloneMemoryCache();
-                    standaloneMixKeys = createStandaloneKeys("standalone-mix:", STANDALONE_MIX_KEY_COUNT);
-                    standaloneMixPayload = "mix-" + repeat('x', 124);
-                    for (String key : standaloneMixKeys) standaloneMixCache.put(key, standaloneMixPayload);
-                }
-                if (needsStandaloneDiskWrite) {
-                    standaloneDiskWriteCache = createDiskCache("standalone-disk-write", 64L * 1024L);
-                    standaloneDiskWriteKeys = createStandaloneKeys("standalone-disk:", STANDALONE_MIX_KEY_COUNT);
-                    standaloneDiskWritePayload = "disk-" + repeat('d', 123);
-                    for (String key : standaloneDiskWriteKeys) standaloneDiskWriteCache.put(key, standaloneDiskWritePayload);
-                    standaloneDiskWriteCache.flushAsync().get();
-                }
-
-                // Confirm only the fixtures required by the selected workloads.
                 if (memoryCache != null) {
                     for (int i = 0; i < KEY_COUNT; i++) {
                         if (memoryCache.get(memoryReadKeys[i], BenchmarkRecord.class) == null) {
@@ -833,21 +592,20 @@ public final class PerformanceTest {
                         }
                     }
                 }
+                if (mixCache != null && mixCache.get(mixKeys[0], BenchmarkRecord.class) == null) {
+                    throw new IllegalStateException("Mixed workload fixture is missing");
+                }
             } catch (Exception failure) {
                 try { close(); } catch (Exception cleanupFailure) { failure.addSuppressed(cleanupFailure); }
                 throw failure;
             }
         }
 
-        void resetMixFixture(String workloadName) {
-            if ("memory_mix_80_15_5_distributed".equals(workloadName)) {
-                memoryMixCache.clear();
-                for (String key : memoryMixKeys) memoryMixCache.put(key, record);
-            } else if ("standalone_mix_80_15_5_distributed".equals(workloadName)) {
-                standaloneMixCache.clear();
-                for (String key : standaloneMixKeys) {
-                    standaloneMixCache.put(key, standaloneMixPayload);
-                }
+        void resetMixFixture(String workloadName) throws Exception {
+            if ("mix".equals(workloadName)) {
+                mixCache.clear();
+                for (String key : mixKeys) mixCache.put(key, record);
+                mixCache.flushAsync().get();
             }
         }
 
@@ -855,23 +613,6 @@ public final class PerformanceTest {
             String[] keys = new String[KEY_COUNT];
             for (int i = 0; i < keys.length; i++) keys[i] = prefix + i;
             return keys;
-        }
-
-        private String[] createStandaloneKeys(String prefix, int count) {
-            String[] keys = new String[count];
-            for (int i = 0; i < keys.length; i++) keys[i] = prefix + i;
-            return keys;
-        }
-
-        private Cache createStandaloneMemoryCache() {
-            return Clorine.createMemoryOnly(new CacheConfig(
-                    MEMORY_CAPACITY_KB, DISK_CAPACITY_KB, MAX_PENDING_OPERATIONS));
-        }
-
-        private static String repeat(char value, int count) {
-            char[] characters = new char[count];
-            Arrays.fill(characters, value);
-            return new String(characters);
         }
 
         private Cache createDiskCache(String directoryName, long memoryCapacityKb) throws IOException {
@@ -882,13 +623,17 @@ public final class PerformanceTest {
 
         void close() throws Exception {
             Exception failure = null;
-            for (Cache cache : new Cache[] { memoryCache, memoryMixCache, diskReadCache, diskWriteCache,
-                    standaloneStringCache, standaloneArrayCache, standaloneMapCache, standalonePutCache,
-                    standaloneMixCache, standaloneDiskWriteCache }) {
+            for (Cache cache : new Cache[] { memoryCache, diskReadCache, diskWriteCache, mixCache }) {
                 if (cache != null) {
+                    try { cache.flushAsync().get(); }
+                    catch (Exception e) {
+                        if (failure == null) failure = e;
+                        else failure.addSuppressed(e);
+                    }
                     try { cache.close(); }
                     catch (RuntimeException e) {
-                        if (failure == null) failure = e; else failure.addSuppressed(e);
+                        if (failure == null) failure = e;
+                        else failure.addSuppressed(e);
                     }
                 }
             }
@@ -908,7 +653,8 @@ public final class PerformanceTest {
                         }
                     });
                 } catch (IOException e) {
-                    if (failure == null) failure = e; else failure.addSuppressed(e);
+                    if (failure == null) failure = e;
+                    else failure.addSuppressed(e);
                 }
             }
             if (failure != null) throw failure;
