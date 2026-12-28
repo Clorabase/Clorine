@@ -34,7 +34,7 @@
 .PARAMETER Ascii
     Force ASCII glyphs. Useful for legacy consoles, CI capture, and screen readers.
 .PARAMETER Gc
-    Enable JMH's GC profiler (-prof gc) to report allocation and garbage-collection metrics.
+    Enable JMH's GC profiler (-prof gc) and display/export allocation and garbage-collection metrics.
 .PARAMETER NoProgress
     Disable the live status line. Completed steps are still printed.
 .PARAMETER NoColor
@@ -948,6 +948,45 @@ function Read-JmhResults {
     }
 }
 
+function Get-OptionalPropertyValue {
+    param([object]$Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $null }
+    return $property.Value
+}
+
+function ConvertTo-OptionalDouble {
+    param([object]$Value)
+    if ($null -eq $Value) { return $null }
+    try { $parsed = [Convert]::ToDouble($Value, $culture) }
+    catch { return $null }
+    if ([double]::IsNaN($parsed) -or [double]::IsInfinity($parsed)) { return $null }
+    return $parsed
+}
+
+function Get-OptionalMetricScore {
+    param([object]$Metrics, [string]$Name)
+    $metric = Get-OptionalPropertyValue -Object $Metrics -Name $Name
+    if ($null -eq $metric) { return $null }
+    return (ConvertTo-OptionalDouble -Value (Get-OptionalPropertyValue -Object $metric -Name 'score'))
+}
+
+function Get-OptionalMetricUnit {
+    param([object]$Metrics, [string]$Name)
+    $metric = Get-OptionalPropertyValue -Object $Metrics -Name $Name
+    if ($null -eq $metric) { return '' }
+    $unitValue = Get-OptionalPropertyValue -Object $metric -Name 'scoreUnit'
+    if ($null -eq $unitValue) { return '' }
+    return [string]$unitValue
+}
+
+function ConvertTo-CsvNumber {
+    param([object]$Value)
+    if ($null -eq $Value) { return '' }
+    return ([double]$Value).ToString('R', $culture)
+}
+
 function Get-ResultModels {
     param([string]$JsonPath)
     $rows = @(Read-JmhResults -JsonPath $JsonPath)
@@ -965,19 +1004,32 @@ function Get-ResultModels {
         }
         $p50 = $null; $p95 = $null; $p99 = $null
         if ($Mode -eq 'sample') {
-            $p = $metric.scorePercentiles
-            if ($null -ne $p) {
-                if ($null -ne $p.'50.0') { $p50 = [double]$p.'50.0' }
-                if ($null -ne $p.'95.0') { $p95 = [double]$p.'95.0' }
-                if ($null -ne $p.'99.0') { $p99 = [double]$p.'99.0' }
-            }
+            $p = Get-OptionalPropertyValue -Object $metric -Name 'scorePercentiles'
+            $p50 = ConvertTo-OptionalDouble -Value (Get-OptionalPropertyValue -Object $p -Name '50.0')
+            $p95 = ConvertTo-OptionalDouble -Value (Get-OptionalPropertyValue -Object $p -Name '95.0')
+            $p99 = ConvertTo-OptionalDouble -Value (Get-OptionalPropertyValue -Object $p -Name '99.0')
         }
+
+        $gcAllocRateNorm = $null; $gcCount = $null
+        $gcAllocRateNormUnit = ''; $gcCountUnit = ''
+        if ($Gc) {
+            $secondary = Get-OptionalPropertyValue -Object $row -Name 'secondaryMetrics'
+            $gcAllocRateNorm = Get-OptionalMetricScore -Metrics $secondary -Name 'gc.alloc.rate.norm'
+            $gcCount = Get-OptionalMetricScore -Metrics $secondary -Name 'gc.count'
+            $gcAllocRateNormUnit = Get-OptionalMetricUnit -Metrics $secondary -Name 'gc.alloc.rate.norm'
+            $gcCountUnit = Get-OptionalMetricUnit -Metrics $secondary -Name 'gc.count'
+        }
+
         $models += [pscustomobject]@{
             Name = (Format-WorkloadName ($row.benchmark -split '\.')[-1])
             Raw = $score
             Relative = if ($errorKnown) { ($error / $score) * 100.0 } else { $null }
             Unit = [string]$metric.scoreUnit
             P50 = $p50; P95 = $p95; P99 = $p99
+            GcAllocRateNorm = $gcAllocRateNorm
+            GcAllocRateNormUnit = $gcAllocRateNormUnit
+            GcCount = $gcCount
+            GcCountUnit = $gcCountUnit
         }
     }
     return @($models | Sort-Object {
@@ -1061,12 +1113,30 @@ function Show-Results {
             @{ T = ' '; C = $script:col.Frame }
         )
 
-        if ($Mode -eq 'sample' -and $null -ne $model.P50) {
-            $percentiles = '  p50 ' + (Format-Count ($model.P50 * $scale))
-            if ($null -ne $model.P95) { $percentiles += '  ' + $script:g.MD + '  p95 ' + (Format-Count ($model.P95 * $scale)) }
-            if ($null -ne $model.P99) { $percentiles += '  ' + $script:g.MD + '  p99 ' + (Format-Count ($model.P99 * $scale)) }
-            $percentiles += ' ' + $unit
-            Write-PanelRow $percentiles $script:col.Muted
+        if ($Mode -eq 'sample' -and ($null -ne $model.P50 -or $null -ne $model.P95 -or $null -ne $model.P99)) {
+            $percentiles = @()
+            if ($null -ne $model.P50) { $percentiles += ('p50 ' + (Format-Count ($model.P50 * $scale))) }
+            if ($null -ne $model.P95) { $percentiles += ('p95 ' + (Format-Count ($model.P95 * $scale))) }
+            if ($null -ne $model.P99) { $percentiles += ('p99 ' + (Format-Count ($model.P99 * $scale))) }
+            Write-PanelRow ('  ' + ($percentiles -join ('  ' + $script:g.MD + '  ')) + ' ' + $unit) $script:col.Muted
+        }
+
+        if ($Gc) {
+            $gcDetails = @()
+            if ($null -ne $model.GcAllocRateNorm) {
+                $allocUnit = if ($model.GcAllocRateNormUnit) { $model.GcAllocRateNormUnit } else { 'B/op' }
+                $gcDetails += ('alloc ' + (Format-Count $model.GcAllocRateNorm) + ' ' + $allocUnit)
+            }
+            if ($null -ne $model.GcCount) {
+                $countUnit = if ($model.GcCountUnit) { $model.GcCountUnit } else { 'counts' }
+                $gcDetails += ('GC ' + (Format-Count $model.GcCount) + ' ' + $countUnit)
+            }
+            $gcText = if ($gcDetails.Count -gt 0) {
+                '  GC  ' + ($gcDetails -join ('  ' + $script:g.MD + '  '))
+            } else {
+                '  GC metrics unavailable'
+            }
+            Write-PanelRow $gcText $script:col.Muted
         }
     }
     Write-FrameBottom
@@ -1197,15 +1267,15 @@ try {
         -Detail $workloadsLabel -Duration (Format-Elapsed $runTimer)
 
     if ($ResultFormat -eq 'csv') {
-        # Exported straight from the JMH rows so nothing JMH reports is dropped and the
-        # CSV keeps JMH's own units, independent of how the dashboard displays them.
+        # Export selected primary/secondary metrics directly from the JMH rows.
+        # The raw JSON is retained alongside CSV for full per-fork and profiler detail.
         $rawRows = @(Read-JmhResults -JsonPath $jsonPath)
         $rawRows | ForEach-Object {
             $payload = ''
             if ($_.params -and $_.params.PSObject.Properties['payloadBytes']) {
                 $payload = [string]$_.params.payloadBytes
             }
-            [pscustomobject][ordered]@{
+            $csvRow = [ordered]@{
                 Benchmark = ($_.benchmark -split '\.')[-1]
                 Mode = $_.mode
                 Threads = $_.threads
@@ -1216,6 +1286,31 @@ try {
                 Unit = $_.primaryMetric.scoreUnit
                 'Param: payloadBytes' = $payload
             }
+            if ($Gc) {
+                $secondary = Get-OptionalPropertyValue -Object $_ -Name 'secondaryMetrics'
+                $gcAlloc = Get-OptionalMetricScore -Metrics $secondary -Name 'gc.alloc.rate.norm'
+                $gcAllocRate = Get-OptionalMetricScore -Metrics $secondary -Name 'gc.alloc.rate'
+                $gcCount = Get-OptionalMetricScore -Metrics $secondary -Name 'gc.count'
+                $gcTime = Get-OptionalMetricScore -Metrics $secondary -Name 'gc.time'
+                $csvRow['GC Allocation (B/op)'] = ConvertTo-CsvNumber -Value $gcAlloc
+                $csvRow['GC Allocation Rate (MB/sec)'] = ConvertTo-CsvNumber -Value $gcAllocRate
+                $csvRow['GC Count'] = ConvertTo-CsvNumber -Value $gcCount
+                $csvRow['GC Time (ms)'] = ConvertTo-CsvNumber -Value $gcTime
+            }
+            if ($Mode -eq 'sample') {
+                $percentiles = Get-OptionalPropertyValue -Object $_.primaryMetric -Name 'scorePercentiles'
+                $percentileUnit = [string]$_.primaryMetric.scoreUnit
+                $p50Value = ConvertTo-OptionalDouble -Value (Get-OptionalPropertyValue -Object $percentiles -Name '50.0')
+                $p95Value = ConvertTo-OptionalDouble -Value (Get-OptionalPropertyValue -Object $percentiles -Name '95.0')
+                $p99Value = ConvertTo-OptionalDouble -Value (Get-OptionalPropertyValue -Object $percentiles -Name '99.0')
+                $p50Column = 'P50 ({0})' -f $percentileUnit
+                $p95Column = 'P95 ({0})' -f $percentileUnit
+                $p99Column = 'P99 ({0})' -f $percentileUnit
+                $csvRow[$p50Column] = ConvertTo-CsvNumber -Value $p50Value
+                $csvRow[$p95Column] = ConvertTo-CsvNumber -Value $p95Value
+                $csvRow[$p99Column] = ConvertTo-CsvNumber -Value $p99Value
+            }
+            [pscustomobject]$csvRow
         } | Export-Csv -LiteralPath $result -NoTypeInformation -Encoding UTF8
     }
 
