@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="#key-features">Key Features</a> •
-  <a href="#quick-start">Quick Start</a> •
+  <a href="#example-usage">Example usage</a> •
   <a href="#documentation">Documentation</a> •
   <a href="#building-from-source">Build from Source</a>
 </p>
@@ -82,76 +82,24 @@ Add it in your root build.gradle at the end of repositories:
 	</dependency>
 ```
 
-## ⚡ Quick Start
+## ⚡ Example usage
 
-Clorine requires **Java 21 or newer**.
-
-### 1. Create a cache
-
-~~~java
+```java
 import com.clorabase.clorine.Cache;
 import com.clorabase.clorine.CacheConfig;
 import com.clorabase.clorine.Clorine;
 
 import java.io.File;
 
-CacheConfig config = new CacheConfig(
-    10 * 1024L,   // 10 MiB memory
-    100 * 1024L   // 100 MiB disk
-);
+// 1. Initialize the cache.
+Cache cache = Clorine.create(new File("cache-data"), new CacheConfig());
 
-Cache cache = Clorine.create(new File("cache-data"), config);
-~~~
+// 2. Store a value.
+cache.put("greeting", "Hello, Clorine");
 
-> The default configuration is 10 KiB memory and 100 KiB disk. Set capacities explicitly when you need larger limits.
-
-### 2. Store standalone values
-
-~~~java
-cache.put("version", 5);
-cache.put("enabled", true);
-cache.put("name", "Clorine");
-
-Integer version = cache.get("version", Integer.class);
-Boolean enabled = cache.get("enabled", Boolean.class);
-String name = cache.get("name", String.class);
-~~~
-
-### 3. Store a map
-
-~~~java
-Map<String, Object> settings = new HashMap<>();
-settings.put("theme", "dark");
-settings.put("retryCount", 3);
-settings.put("notifications", true);
-
-cache.put("settings", settings);
-
-@SuppressWarnings("unchecked")
-Map<String, Object> restored =
-    (Map<String, Object>) cache.get("settings", Map.class);
-~~~
-
-### 4. Store a POJO
-
-~~~java
-cache.put("user:42", new User("Rahil", 22));
-
-User user = cache.get("user:42", User.class);
-~~~
-
-POJO classes need a public no-argument constructor and supported persisted field types.
-
-### 5. Flush and close
-
-Disk mutations are queued. Wait for pending operations when completion matters:
-
-~~~java
-cache.flushAsync().get();
-cache.close();
-~~~
-
-For the full A-to-Z tutorial, see **[Quick Start](https://github.com/Clorabase/Clorine/wiki/Quick-Start)**.
+// 3. Retrieve the value.
+String greeting = cache.get("greeting", String.class);
+```
 
 ## 📚 Documentation
 
