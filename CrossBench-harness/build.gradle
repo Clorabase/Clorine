@@ -1,0 +1,55 @@
+plugins { id 'java' }
+
+def cacheArenaBuildId = 'clorine-local-module-v7-barrier-isolation'
+repositories {
+    mavenCentral()
+    maven { url 'https://jitpack.io' }
+}
+
+// Clorine resolution: a `Clorine/` module folder next to this file (copied from
+// https://github.com/Clorabase/Clorine/tree/main/Clorine) is compiled directly
+// via the composite build declared in settings.gradle; otherwise the published
+// artifact below is resolved from JitPack like the other dependencies.
+// Clorine's own JMH harness (ClorineBenchmark) is vendored under src/main/java
+// and compiled against whichever Clorine source is active.
+def clorineVersion = (findProperty('clorineVersion') ?: System.getenv('CLORINE_VERSION') ?: 'fa7b8a7f3d') as String
+def localClorine = file('Clorine').isDirectory()
+if (localClorine) {
+    logger.lifecycle('Clorine source: local Clorine/ module (composite build)')
+} else {
+    logger.lifecycle("Clorine source: JitPack com.github.Clorabase:Clorine:${clorineVersion}")
+}
+
+dependencies {
+    implementation 'org.openjdk.jmh:jmh-core:1.37'
+    annotationProcessor 'org.openjdk.jmh:jmh-generator-annprocess:1.37'
+    implementation 'com.github.ben-manes.caffeine:caffeine:3.1.8'
+    implementation 'org.ehcache:ehcache:3.10.8'
+    implementation 'org.slf4j:slf4j-nop:1.7.36'
+    implementation "com.github.Clorabase:Clorine:${clorineVersion}"
+}
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+sourceSets { main { java { srcDirs = ['src/main/java'] } } }
+tasks.register('jmhJar', Jar) {
+    // A substituted local Clorine module is built by the included build's `jar`
+    // task; without this edge its classes would silently be missing from the
+    // fat JAR (external modules resolve by download, so they never noticed).
+    dependsOn(configurations.runtimeClasspath)
+    archiveFileName = "cache-benchmarks-${cacheArenaBuildId}.jar"
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes(
+            'Main-Class': 'org.openjdk.jmh.Main',
+            'Cache-Arena-Build-Id': cacheArenaBuildId,
+            'Cache-Arena-Clorine-Source': localClorine ? 'local' : "jitpack:${clorineVersion}",
+            'Cache-Arena-Gradle-Version': gradle.gradleVersion
+        )
+    }
+    from sourceSets.main.output
+    from { configurations.runtimeClasspath.findAll { f -> f.isFile() }.collect { f -> zipTree(f) } }
+    exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'module-info.class'
+}

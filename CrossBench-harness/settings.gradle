@@ -1,0 +1,13 @@
+rootProject.name = "cache-benchmark"
+
+// Prefer a local Clorine module when the user drops the upstream `Clorine/`
+// folder (https://github.com/Clorabase/Clorine/tree/main/Clorine) next to this
+// file; otherwise Clorine resolves from JitPack via the declared dependency.
+// The explicit substitution does not depend on the module's own group/version.
+if (new File(settingsDir, 'Clorine').isDirectory()) {
+    includeBuild('Clorine') {
+        dependencySubstitution {
+            substitute(module('com.github.Clorabase:Clorine')).using(project(':'))
+        }
+    }
+}
