@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="850" viewBox="0 0 1600 850" role="img" aria-labelledby="title desc">
+  <title id="title">Clorine vs Caffeine vs Ehcache benchmark comparison</title>
+  <desc id="desc">Throughput comparison for memoryRead L1 hits and diskRead synchronous L2 reads. Includes JMH and runtime configuration.</desc>
+  <defs>
+    <linearGradient id="blueHead" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0751a8"/>
+      <stop offset="1" stop-color="#063d80"/>
+    </linearGradient>
+    <linearGradient id="blueBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1264f2"/>
+      <stop offset="1" stop-color="#2168e8"/>
+    </linearGradient>
+    <linearGradient id="orangeBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff7b12"/>
+      <stop offset="1" stop-color="#ff861d"/>
+    </linearGradient>
+    <linearGradient id="greenBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#10b981"/>
+      <stop offset="1" stop-color="#08b58d"/>
+    </linearGradient>
+    <style>
+      .body { font-family: Inter, "Segoe UI", Arial, sans-serif; fill: #101827; }
+      .panel { fill: #ffffff; stroke: #cbd5e1; stroke-width: 2; }
+      .panel-title { font: 700 28px Inter, "Segoe UI", Arial, sans-serif; fill: #ffffff; }
+      .axis { font: 18px Inter, "Segoe UI", Arial, sans-serif; fill: #111827; }
+      .grid { stroke: #d7dee8; stroke-width: 1.5; stroke-dasharray: 5 5; }
+      .bar-label { font: 700 22px Inter, "Segoe UI", Arial, sans-serif; fill: #111827; }
+      .category { font: 18px Inter, "Segoe UI", Arial, sans-serif; fill: #111827; }
+      .error-label { font: 700 19px Inter, "Segoe UI", Arial, sans-serif; fill: #ffffff; }
+      .whisker { stroke: #243449; stroke-width: 3; }
+      .callout { font: 700 20px Inter, "Segoe UI", Arial, sans-serif; fill: #082c62; }
+      .config-label { font: 700 18px Inter, "Segoe UI", Arial, sans-serif; fill: #0f2747; }
+      .config { font: 18px Inter, "Segoe UI", Arial, sans-serif; fill: #243449; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="850" fill="#ffffff"/>
+  <rect x="357" y="19" width="222" height="64" rx="24" fill="#dceafe"/>
+  <text x="800" y="72" text-anchor="middle" font-family="cursive" font-style="italic" font-size="59" font-weight="700" fill="#111c30">
+    <tspan fill="#1458c8" font-weight="900">Clorine</tspan><tspan> vs Caffeine vs Ehcache</tspan>
+  </text>
+
+  <rect x="250" y="105" width="1100" height="54" rx="13" fill="#ffffff" stroke="#d4dce6" stroke-width="2"/>
+  <rect x="286" y="122" width="34" height="21" rx="4" fill="url(#blueBar)"/>
+  <text x="334" y="140" class="body" font-size="20">Clorine r125 (TypedCache)</text>
+  <rect x="685" y="122" width="34" height="21" rx="4" fill="url(#orangeBar)"/>
+  <text x="733" y="140" class="body" font-size="20">Caffeine 3.1.8 (typed)</text>
+  <rect x="1075" y="122" width="34" height="21" rx="4" fill="url(#greenBar)"/>
+  <text x="1123" y="140" class="body" font-size="20">Ehcache 3.10.8</text>
+
+  <!-- memoryRead panel -->
+  <rect x="20" y="180" width="765" height="470" rx="22" class="panel"/>
+  <path d="M42 180 H763 Q785 180 785 202 V238 H20 V202 Q20 180 42 180Z" fill="url(#blueHead)"/>
+  <text x="402" y="218" text-anchor="middle" class="panel-title">memoryRead — L1 hits (TypedCache)</text>
+  <rect x="249" y="254" width="310" height="43" rx="18" fill="#e4efff"/>
+  <text x="404" y="282" text-anchor="middle" class="callout">Clorine is 30.7% faster than Caffeine</text>
+
+  <g>
+    <line x1="130" y1="365.9" x2="750" y2="365.9" class="grid"/>
+    <line x1="130" y1="418.2" x2="750" y2="418.2" class="grid"/>
+    <line x1="130" y1="470.5" x2="750" y2="470.5" class="grid"/>
+    <line x1="130" y1="522.7" x2="750" y2="522.7" class="grid"/>
+    <line x1="130" y1="575" x2="750" y2="575" stroke="#1f2937" stroke-width="2"/>
+    <line x1="130" y1="345" x2="130" y2="575" stroke="#1f2937" stroke-width="2"/>
+    <text x="115" y="581" text-anchor="end" class="axis">0</text>
+    <text x="115" y="529" text-anchor="end" class="axis">50M</text>
+    <text x="115" y="477" text-anchor="end" class="axis">100M</text>
+    <text x="115" y="425" text-anchor="end" class="axis">150M</text>
+    <text x="115" y="372" text-anchor="end" class="axis">200M</text>
+    <text x="54" y="462" text-anchor="middle" transform="rotate(-90 54 462)" class="axis" font-weight="600">Throughput (ops/s)</text>
+  </g>
+
+  <rect x="190" y="399.5" width="125" height="175.5" rx="2" fill="url(#blueBar)"/>
+  <line x1="252.5" y1="362.4" x2="252.5" y2="436.6" class="whisker"/>
+  <line x1="239" y1="362.4" x2="266" y2="362.4" class="whisker"/>
+  <line x1="239" y1="436.6" x2="266" y2="436.6" class="whisker"/>
+  <text x="252.5" y="342" text-anchor="middle" class="bar-label">167.9M ops/s</text>
+  <text x="252.5" y="493" text-anchor="middle" class="error-label">±35.5M</text>
+  <text x="252.5" y="603" text-anchor="middle" class="category">Clorine r125</text>
+  <text x="252.5" y="626" text-anchor="middle" class="category">(TypedCache)</text>
+
+  <rect x="390" y="440.7" width="125" height="134.3" rx="2" fill="url(#orangeBar)"/>
+  <line x1="452.5" y1="428.2" x2="452.5" y2="453.2" class="whisker"/>
+  <line x1="439" y1="428.2" x2="466" y2="428.2" class="whisker"/>
+  <line x1="439" y1="453.2" x2="466" y2="453.2" class="whisker"/>
+  <text x="452.5" y="408" text-anchor="middle" class="bar-label">128.4M ops/s</text>
+  <text x="452.5" y="516" text-anchor="middle" class="error-label">±12.0M</text>
+  <text x="452.5" y="603" text-anchor="middle" class="category">Caffeine 3.1.8</text>
+  <text x="452.5" y="626" text-anchor="middle" class="category">(typed)</text>
+
+  <rect x="590" y="540.2" width="125" height="34.8" rx="2" fill="url(#greenBar)"/>
+  <line x1="652.5" y1="535" x2="652.5" y2="545.4" class="whisker"/>
+  <line x1="639" y1="535" x2="666" y2="535" class="whisker"/>
+  <line x1="639" y1="545.4" x2="666" y2="545.4" class="whisker"/>
+  <text x="652.5" y="520" text-anchor="middle" class="bar-label">33.3M ops/s</text>
+  <text x="652.5" y="565" text-anchor="middle" class="error-label" font-size="15">±5.0M</text>
+  <text x="652.5" y="603" text-anchor="middle" class="category">Ehcache 3.10.8</text>
+
+  <!-- diskRead panel -->
+  <rect x="815" y="180" width="765" height="470" rx="22" class="panel"/>
+  <path d="M837 180 H1558 Q1580 180 1580 202 V238 H815 V202 Q815 180 837 180Z" fill="url(#blueHead)"/>
+  <text x="1197" y="218" text-anchor="middle" class="panel-title">diskRead — synchronous L2</text>
+  <rect x="1037" y="254" width="320" height="43" rx="18" fill="#e4efff"/>
+  <text x="1197" y="282" text-anchor="middle" class="callout">Clorine is 2.35× faster than Ehcache</text>
+
+  <g>
+    <line x1="915" y1="355.95" x2="1545" y2="355.95" class="grid"/>
+    <line x1="915" y1="410.7" x2="1545" y2="410.7" class="grid"/>
+    <line x1="915" y1="465.5" x2="1545" y2="465.5" class="grid"/>
+    <line x1="915" y1="520.2" x2="1545" y2="520.2" class="grid"/>
+    <line x1="915" y1="575" x2="1545" y2="575" stroke="#1f2937" stroke-width="2"/>
+    <line x1="915" y1="335" x2="915" y2="575" stroke="#1f2937" stroke-width="2"/>
+    <text x="900" y="581" text-anchor="end" class="axis">0</text>
+    <text x="900" y="526" text-anchor="end" class="axis">100K</text>
+    <text x="900" y="472" text-anchor="end" class="axis">200K</text>
+    <text x="900" y="417" text-anchor="end" class="axis">300K</text>
+    <text x="900" y="362" text-anchor="end" class="axis">400K</text>
+    <text x="851" y="462" text-anchor="middle" transform="rotate(-90 851 462)" class="axis" font-weight="600">Throughput (ops/s)</text>
+  </g>
+
+  <rect x="975" y="404" width="130" height="171" rx="2" fill="url(#blueBar)"/>
+  <line x1="1040" y1="378.4" x2="1040" y2="429.6" class="whisker"/>
+  <line x1="1026" y1="378.4" x2="1054" y2="378.4" class="whisker"/>
+  <line x1="1026" y1="429.6" x2="1054" y2="429.6" class="whisker"/>
+  <text x="1040" y="358" text-anchor="middle" class="bar-label">312.3K ops/s</text>
+  <text x="1040" y="478" text-anchor="middle" class="error-label">±46.8K</text>
+  <text x="1040" y="603" text-anchor="middle" class="category">Clorine r125</text>
+  <text x="1040" y="626" text-anchor="middle" class="category">(TypedCache)</text>
+
+  <rect x="1175" y="573" width="130" height="2" rx="1" fill="url(#orangeBar)"/>
+  <text x="1240" y="550" text-anchor="middle" class="bar-label">0 ops/s</text>
+  <text x="1240" y="603" text-anchor="middle" class="category">Caffeine 3.1.8</text>
+  <text x="1240" y="626" text-anchor="middle" class="category">(typed)</text>
+
+  <rect x="1375" y="502.3" width="130" height="72.7" rx="2" fill="url(#greenBar)"/>
+  <line x1="1440" y1="486.5" x2="1440" y2="518.1" class="whisker"/>
+  <line x1="1426" y1="486.5" x2="1454" y2="486.5" class="whisker"/>
+  <line x1="1426" y1="518.1" x2="1454" y2="518.1" class="whisker"/>
+  <text x="1440" y="466" text-anchor="middle" class="bar-label">132.8K ops/s</text>
+  <text x="1440" y="558" text-anchor="middle" class="error-label">±28.9K</text>
+  <text x="1440" y="603" text-anchor="middle" class="category">Ehcache 3.10.8</text>
+
+  <!-- benchmark configuration -->
+  <rect x="20" y="680" width="1560" height="145" rx="20" fill="#f3f7fd" stroke="#d6e1f0" stroke-width="2"/>
+  <line x1="310" y1="700" x2="310" y2="805" stroke="#bdcce0" stroke-width="2"/>
+  <line x1="1240" y1="700" x2="1240" y2="805" stroke="#bdcce0" stroke-width="2"/>
+  <circle cx="83" cy="752" r="27" fill="#1765db"/>
+  <path d="M78 727h10l3 8 7 2 7-4 7 7-4 7 2 7 8 3v10l-8 3-2 7 4 7-7 7-7-4-7 2-3 8H78l-3-8-7-2-7 4-7-7 4-7-2-7-8-3v-10l8-3 2-7-4-7 7-7 7 4 7-2z" fill="#ffffff" transform="translate(-5 -4) scale(.88)"/>
+  <circle cx="83" cy="752" r="7" fill="#1765db" stroke="#ffffff" stroke-width="4"/>
+  <text x="130" y="744" class="config-label" font-size="24">Benchmark</text>
+  <text x="130" y="775" class="config-label" font-size="24">Configuration</text>
+
+  <text x="340" y="727" class="config"><tspan class="config-label">Benchmark:</tspan><tspan> JMH 1.37</tspan><tspan>  ·  </tspan><tspan class="config-label">Mode:</tspan><tspan> throughput</tspan><tspan>  ·  </tspan><tspan class="config-label">Warmup:</tspan><tspan> 3 × 1s</tspan><tspan>  ·  </tspan><tspan class="config-label">Measurement:</tspan><tspan> 5 × 1s</tspan><tspan>  ·  </tspan><tspan class="config-label">Forks:</tspan><tspan> 2</tspan></text>
+  <text x="340" y="765" class="config"><tspan class="config-label">Threads:</tspan><tspan> 8</tspan><tspan>  ·  </tspan><tspan class="config-label">Preset:</tspan><tspan> small (8 MiB memory / 64 MiB disk)</tspan><tspan>  ·  </tspan><tspan class="config-label">Payload:</tspan><tspan> 1,024 B</tspan></text>
+  <text x="340" y="798" class="config"><tspan class="config-label">Working set:</tspan><tspan> 2,048 keys</tspan><tspan>  ·  </tspan><tspan class="config-label">JVM:</tspan><tspan> -Xmx1g</tspan></text>
+
+  <text x="1270" y="727" class="config-label" font-size="22">Runtime</text>
+  <text x="1270" y="755" class="config" font-size="17">OpenJDK 21.0.13</text>
+  <text x="1270" y="780" class="config" font-size="17">2 vCPU Xeon @ 2.6 GHz · 2 GiB RAM</text>
+  <text x="1270" y="805" class="config" font-size="17"><tspan class="config-label">Whiskers:</tspan><tspan> ±99.9% confidence interval</tspan></text>
+</svg>

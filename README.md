@@ -30,6 +30,12 @@
 
 Clorine is a simple and easy to use caching library for java. It uses LRU (Least recently used) algorithim for saving and deleting cache. This library facilates In-memory cache along with disk cache. Means that your cache is actually sotred on the disk but a another in-memory cache is also created when you use that cache frequently to save time.
 
+## 📊 Benchmark comparison
+
+<p align="center">
+  <img src="benchmark-comparison.svg" alt="Clorine vs Caffeine vs Ehcache benchmark comparison" width="100%">
+</p>
+
 ## 🎯 Key Features
 
 - **Two-tier POJO caching:** Keep frequently accessed objects in memory and persist entries to disk.
